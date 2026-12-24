@@ -3,9 +3,11 @@ import pandas as pd
 import boto3
 
 from collections import defaultdict
+from botocore import UNSIGNED
 from botocore.config import Config
 from concurrent.futures import ThreadPoolExecutor
 from tqdm import tqdm
+
 
 TILE = "28PDS"
 YEAR = 2017
@@ -13,12 +15,19 @@ WORKERS = 4
 MAX_CLOUD_COVER = 100
 
 BUCKET = "sentinel-s2-l2a"
+REGION = "eu-central-1"
 
+
+# Equivalent to --no-sign-request
 s3 = boto3.client(
     "s3",
-    region_name="eu-central-1",
-    config=Config(max_pool_connections=WORKERS)
+    region_name=REGION,
+    config=Config(
+        signature_version=UNSIGNED,
+        max_pool_connections=WORKERS
+    )
 )
+
 
 prefix = f"tiles/{int(TILE[:2])}/{TILE[2]}/{TILE[3:]}/{YEAR}/"
 
@@ -26,23 +35,24 @@ paginator = s3.get_paginator("list_objects_v2")
 
 scenes = defaultdict(list)
 
+
 # List every object under the tile/year prefix
 for page in paginator.paginate(
     Bucket=BUCKET,
-    Prefix=prefix,
-    RequestPayer="requester"
+    Prefix=prefix
 ):
     for obj in page.get("Contents", []):
-        key = obj["Key"]
 
-        # tiles/28/P/DS/2017/1/5/0/
+        key = obj["Key"]
         parts = key.split("/")
 
         if len(parts) < 9:
             continue
 
         scene_prefix = "/".join(parts[:8]) + "/"
+
         scenes[scene_prefix].append(obj)
+
 
 print(f"Total acquisitions: {len(scenes)}")
 
@@ -55,11 +65,11 @@ def get_scene_info(scene):
     try:
         response = s3.get_object(
             Bucket=BUCKET,
-            Key=scene_prefix + "tileInfo.json",
-            RequestPayer="requester"
+            Key=scene_prefix + "tileInfo.json"
         )
 
-        metadata = json.loads(response["Body"].read())
+        with response["Body"] as body:
+            metadata = json.loads(body.read())
 
     except Exception as e:
         tqdm.write(f"{scene_prefix}: {e}")
@@ -71,7 +81,7 @@ def get_scene_info(scene):
         if obj["Key"].lower().endswith(".jp2")
     ]
 
-    # S3 listing already contains object sizes
+    # Object sizes already available from S3 listing
     total_bytes = sum(obj["Size"] for obj in assets)
 
     return {
@@ -88,6 +98,7 @@ def get_scene_info(scene):
 
 
 with ThreadPoolExecutor(max_workers=WORKERS) as executor:
+
     results = list(
         tqdm(
             executor.map(get_scene_info, scenes.items()),
@@ -95,6 +106,7 @@ with ThreadPoolExecutor(max_workers=WORKERS) as executor:
             desc="Getting scene metadata"
         )
     )
+
 
 df = pd.DataFrame(results)
 
@@ -106,9 +118,17 @@ if not df.empty:
         errors="coerce"
     )
 
-    df = df.sort_values("datetime").reset_index(drop=True)
+    df["cloud_cover"] = pd.to_numeric(
+        df["cloud_cover"],
+        errors="coerce"
+    )
 
-    df = df[df["cloud_cover"] <= MAX_CLOUD_COVER]
+    df = df[
+        df["cloud_cover"] <= MAX_CLOUD_COVER
+    ].sort_values("datetime").reset_index(drop=True)
+
+
+if not df.empty:
 
     print(df[
         [
