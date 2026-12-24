@@ -1,135 +1,98 @@
+import json
 import pandas as pd
 import boto3
-import requests
 
-from pystac_client import Client
-from botocore import UNSIGNED
+from collections import defaultdict
 from botocore.config import Config
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlparse, unquote
 from tqdm import tqdm
 
 TILE = "28PDS"
 YEAR = 2017
 WORKERS = 4
+MAX_CLOUD_COVER = 100
 
-catalog = Client.open(
-    "https://earth-search.aws.element84.com/v1"
-)
+BUCKET = "sentinel-s2-l2a"
 
 s3 = boto3.client(
     "s3",
-    region_name="us-west-2",
-    config=Config(
-        signature_version=UNSIGNED,
-        max_pool_connections=WORKERS
-    )
+    region_name="eu-central-1",
+    config=Config(max_pool_connections=WORKERS)
 )
 
-# Search both L2A collections for historical coverage
-scenes = {}
+prefix = f"tiles/{int(TILE[:2])}/{TILE[2]}/{TILE[3:]}/{YEAR}/"
 
-for collection in [
-    "sentinel-2-c1-l2a",
-    "sentinel-2-l2a"
-]:
-    search = catalog.search(
-        collections=[collection],
-        datetime=f"{YEAR}-01-01/{YEAR}-12-31",
-        query={
-            "grid:code": {"eq": f"MGRS-{TILE}"}
-        },
-        max_items=None
-    )
+paginator = s3.get_paginator("list_objects_v2")
 
-    items = list(search.items())
+scenes = defaultdict(list)
 
-    print(f"{collection}: {len(items)} items")
+# List every object under the tile/year prefix
+for page in paginator.paginate(
+    Bucket=BUCKET,
+    Prefix=prefix,
+    RequestPayer="requester"
+):
+    for obj in page.get("Contents", []):
+        key = obj["Key"]
 
-    for item in items:
-        key = (
-            item.properties.get("platform"),
-            item.datetime
+        # tiles/28/P/DS/2017/1/5/0/
+        parts = key.split("/")
+
+        if len(parts) < 9:
+            continue
+
+        scene_prefix = "/".join(parts[:8]) + "/"
+        scenes[scene_prefix].append(obj)
+
+print(f"Total acquisitions: {len(scenes)}")
+
+
+def get_scene_info(scene):
+
+    scene_prefix, objects = scene
+
+    # Read tile metadata
+    try:
+        response = s3.get_object(
+            Bucket=BUCKET,
+            Key=scene_prefix + "tileInfo.json",
+            RequestPayer="requester"
         )
 
-        # Prefer Collection 1 for duplicate acquisitions
-        scenes.setdefault(key, item)
+        metadata = json.loads(response["Body"].read())
 
-items = sorted(
-    scenes.values(),
-    key=lambda x: x.datetime
-)
+    except Exception as e:
+        tqdm.write(f"{scene_prefix}: {e}")
+        metadata = {}
 
-print(f"\nTotal acquisitions: {len(items)}")
+    # Include JP2 imagery only
+    assets = [
+        obj for obj in objects
+        if obj["Key"].lower().endswith(".jp2")
+    ]
 
-
-def get_file_size(asset):
-    """Get object size without downloading imagery."""
-
-    if asset.extra_fields.get("file:size") is not None:
-        return int(asset.extra_fields["file:size"])
-
-    url = urlparse(asset.href)
-
-    if url.scheme == "s3":
-        response = s3.head_object(
-            Bucket=url.netloc,
-            Key=unquote(url.path.lstrip("/"))
-        )
-        return response["ContentLength"]
-
-    response = requests.head(
-        asset.href,
-        allow_redirects=True,
-        timeout=30
-    )
-    response.raise_for_status()
-
-    return int(response.headers["Content-Length"])
-
-
-def get_scene_info(item):
-
-    # Include GeoTIFFs only; exclude duplicate JP2 assets
-    assets = {
-        name: asset
-        for name, asset in item.assets.items()
-        if urlparse(asset.href).path.lower().endswith(
-            (".tif", ".tiff")
-        )
-    }
-
-    total_bytes = 0
-    failed_assets = []
-
-    for name, asset in assets.items():
-        try:
-            total_bytes += get_file_size(asset)
-        except Exception as e:
-            failed_assets.append(name)
-            tqdm.write(f"{item.id} {name}: {e}")
+    # S3 listing already contains object sizes
+    total_bytes = sum(obj["Size"] for obj in assets)
 
     return {
-        "id": item.id,
-        "datetime": item.datetime,
-        "platform": item.properties.get("platform"),
-        "collection": item.collection_id,
-        "cloud_cover": item.properties.get("eo:cloud_cover"),
+        "id": metadata.get("productName", scene_prefix),
+        "datetime": metadata.get("timestamp"),
+        "cloud_cover": metadata.get("cloudyPixelPercentage"),
         "files": len(assets),
         "size_bytes": total_bytes,
         "size_MB": total_bytes / 1e6,
         "size_GB": total_bytes / 1e9,
-        "complete": bool(assets) and not failed_assets,
-        "failed_assets": ",".join(failed_assets)
+        "complete": bool(assets) and bool(metadata),
+        "s3_path": f"s3://{BUCKET}/{scene_prefix}"
     }
 
 
 with ThreadPoolExecutor(max_workers=WORKERS) as executor:
     results = list(
         tqdm(
-            executor.map(get_scene_info, items),
-            total=len(items),
-            desc="Getting scene sizes"
+            executor.map(get_scene_info, scenes.items()),
+            total=len(scenes),
+            desc="Getting scene metadata"
         )
     )
 
@@ -137,7 +100,15 @@ df = pd.DataFrame(results)
 
 if not df.empty:
 
+    df["datetime"] = pd.to_datetime(
+        df["datetime"],
+        utc=True,
+        errors="coerce"
+    )
+
     df = df.sort_values("datetime").reset_index(drop=True)
+
+    df = df[df["cloud_cover"] <= MAX_CLOUD_COVER]
 
     print(df[
         [
@@ -161,11 +132,8 @@ if not df.empty:
     print(f"Total size:     {total_bytes / 1024**3:.3f} GiB")
     print(f"Average scene:  {df['size_MB'].mean():.2f} MB")
 
-    if not df["complete"].all():
-        print("WARNING: Total size is incomplete.")
-
     df.to_csv(
-        f"/data/S2_{TILE}_{YEAR}_inventory.csv",
+        f"S2_{TILE}_{YEAR}_inventory.csv",
         index=False
     )
 
