@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from functools import lru_cache
 import xml.etree.ElementTree as ET
+from tqdm import tqdm
 import json
 import re
 import gc
@@ -533,8 +534,6 @@ def convert_s2_dn_to_reflectance(arrays, metadata):
         m["offsets"] = (0.0,)
 
     return arrays, metadata
-
-
 def apply_s2_cloud_mask(
     arrays,
     metadata,
@@ -542,14 +541,13 @@ def apply_s2_cloud_mask(
     scl_meta,
     invalid_classes=(0, 1, 3, 8, 9, 10, 11)
 ):
-    """
-    Apply SCL mask at native resolution before downsampling.
-    """
 
     cloud_mask = np.isin(
         scl,
         invalid_classes
     ).astype(np.uint8)
+
+    print(f"Original SCL masked: {cloud_mask.mean() * 100:.2f}%")
 
     mask_cache = {}
 
@@ -565,8 +563,9 @@ def apply_s2_cloud_mask(
 
         if grid_key not in mask_cache:
 
-            dst_mask = np.ones(
+            dst_mask = np.full(
                 m["shape"],
+                255,
                 dtype=np.uint8
             )
 
@@ -576,20 +575,21 @@ def apply_s2_cloud_mask(
 
                 src_transform=scl_meta["transform"],
                 src_crs=scl_meta["crs"],
+                src_nodata=None,
 
                 dst_transform=m["transform"],
                 dst_crs=m["crs"],
-                dst_nodata=1,
+                dst_nodata=255,
 
                 resampling=Resampling.nearest,
                 num_threads=WORKERS
             )
 
-            mask_cache[grid_key] = dst_mask.astype(bool)
+            # Mask both cloudy pixels and uncovered pixels
+            mask_cache[grid_key] = dst_mask != 0
 
         mask = mask_cache[grid_key]
 
-        # Sentinel-2 native DN=0 means NoData
         arr[:, mask] = 0
 
         print(
@@ -598,7 +598,6 @@ def apply_s2_cloud_mask(
         )
 
     return arrays, metadata
-
 
 def calculate_ndvi(nir, red):
 
@@ -692,22 +691,45 @@ def get_cube_cloud_masked_30m(
     return cube
 
 
-def mask_ndvi(cube, ndvi_threshold):
+def mask_ndvi(cube, ndvi_threshold,mask_bigger=True):
 
     ndvi = calculate_ndvi(
         cube[5],
         cube[4]
     )
-
-    ndvi_mask = (
-        (ndvi > ndvi_threshold)
-        | ~np.isfinite(ndvi)
-    )
+    if mask_bigger:
+        ndvi_mask = (
+            (ndvi > ndvi_threshold)
+            | ~np.isfinite(ndvi)
+        )
+    else:
+        ndvi_mask = (
+            (ndvi < ndvi_threshold)
+            | ~np.isfinite(ndvi)
+        )
 
     cube[:, ndvi_mask] = np.nan
 
     return cube
 
 
-# Backwards-compatible spelling used by the original pipeline.
-mask_nvdi = mask_ndvi
+def get_tile_annual_average_by_year_nvdi_and_cloud_masked(tile,year,ndvi_threshold,max_cloud_cover,mask_bigger=True):
+    items = get_s2_scan_list_by_tile_year_and_cloud_cover(
+        tile=tile, year=year, max_cloud_cover=max_cloud_cover
+    )
+    print(f'working on tile {tile} for {len(items)} scans ')
+    mean = None
+    count = None
+    for item in tqdm(items):
+        cube = get_cube_cloud_masked_30m(item)
+        cube = mask_ndvi(cube,ndvi_threshold,mask_bigger=mask_bigger)
+        if mean is None:
+            mean = np.zeros(cube.shape, dtype=np.float32)
+            count = np.zeros(cube.shape, dtype=np.uint32)
+        valid = ~np.isnan(cube)
+        count[valid] += 1
+        mean[valid] += (cube[valid] - mean[valid]) / count[valid]
+        del cube
+        gc.collect()
+    mean[count == 0] = np.nan
+    return mean
