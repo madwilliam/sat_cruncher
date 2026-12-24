@@ -691,45 +691,115 @@ def get_cube_cloud_masked_30m(
     return cube
 
 
-def mask_ndvi(cube, ndvi_threshold,mask_bigger=True):
+def mask_ndvi(cube, ndvi_threshold, mask_bigger=True):
 
-    ndvi = calculate_ndvi(
-        cube[5],
-        cube[4]
-    )
-    if mask_bigger:
-        ndvi_mask = (
-            (ndvi > ndvi_threshold)
-            | ~np.isfinite(ndvi)
-        )
-    else:
-        ndvi_mask = (
-            (ndvi < ndvi_threshold)
-            | ~np.isfinite(ndvi)
+    block_rows = 256
+
+    for y in range(0, cube.shape[1], block_rows):
+
+        block = cube[:, y:y + block_rows, :]
+
+        ndvi = calculate_ndvi(
+            block[5],
+            block[4]
         )
 
-    cube[:, ndvi_mask] = np.nan
+        if mask_bigger:
+            ndvi_mask = ndvi > ndvi_threshold
+        else:
+            ndvi_mask = ndvi < ndvi_threshold
+
+        ndvi_mask |= ~np.isfinite(ndvi)
+
+        np.copyto(
+            block,
+            np.nan,
+            where=ndvi_mask[None, :, :]
+        )
 
     return cube
 
 
-def get_tile_annual_average_by_year_nvdi_and_cloud_masked(tile,year,ndvi_threshold,max_cloud_cover,mask_bigger=True):
+def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
+    tile,
+    year,
+    ndvi_threshold,
+    max_cloud_cover,
+    mask_bigger=True
+):
     items = get_s2_scan_list_by_tile_year_and_cloud_cover(
-        tile=tile, year=year, max_cloud_cover=max_cloud_cover
+        tile=tile,
+        year=year,
+        max_cloud_cover=max_cloud_cover
     )
-    print(f'working on tile {tile} for {len(items)} scans ')
+
+    print(f"Working on tile {tile} for {len(items)} scans")
+
+    if not items:
+        raise ValueError("No valid acquisitions found.")
+
     mean = None
     count = None
+
+    count_dtype = (
+        np.uint8 if len(items) <= 255
+        else np.uint16 if len(items) <= 65535
+        else np.uint32
+    )
+
+    block_rows = 256
+
     for item in tqdm(items):
+
         cube = get_cube_cloud_masked_30m(item)
-        cube = mask_ndvi(cube,ndvi_threshold,mask_bigger=mask_bigger)
+
+        cube = mask_ndvi(
+            cube,
+            ndvi_threshold,
+            mask_bigger=mask_bigger
+        )
+
         if mean is None:
             mean = np.zeros(cube.shape, dtype=np.float32)
-            count = np.zeros(cube.shape, dtype=np.uint32)
-        valid = ~np.isnan(cube)
-        count[valid] += 1
-        mean[valid] += (cube[valid] - mean[valid]) / count[valid]
-        del cube
+            count = np.zeros(cube.shape, dtype=count_dtype)
+
+        for y in range(0, cube.shape[1], block_rows):
+
+            sl = np.s_[:, y:y + block_rows, :]
+            valid = np.isfinite(cube[sl])
+
+            np.add(
+                mean[sl],
+                cube[sl],
+                out=mean[sl],
+                where=valid
+            )
+
+            np.add(
+                count[sl],
+                valid,
+                out=count[sl]
+            )
+
+        del cube, valid
         gc.collect()
-    mean[count == 0] = np.nan
+
+    # Convert accumulated reflectance sums to annual means
+    for y in range(0, mean.shape[1], block_rows):
+
+        sl = np.s_[:, y:y + block_rows, :]
+        valid = count[sl] > 0
+
+        np.divide(
+            mean[sl],
+            count[sl],
+            out=mean[sl],
+            where=valid
+        )
+
+        mean[sl][~valid] = np.nan
+
+    del count, valid
+    gc.collect()
+
     return mean
