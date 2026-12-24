@@ -12,7 +12,7 @@ import numpy as np
 import rasterio
 from rasterio.warp import reproject, Resampling
 
-from raster_util import average_scenes
+from .raster_util import average_scenes
 
 
 L8_BUCKET = "usgs-landsat"

@@ -7,7 +7,7 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 
-import aws_util as aws
+from util import aws_util as aws
 
 
 PREFIX = "collection02/level-2/standard/oli-tirs/2020/001/062/"

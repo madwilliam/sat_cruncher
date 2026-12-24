@@ -6,7 +6,7 @@ Configure AWS credentials for the [USGS Requester Pays bucket](https://www.usgs.
 Listing and downloading data can incur AWS charges.
 
 ```python
-from aws_util import get_l8_tile_annual_average
+from util.aws_util import get_l8_tile_annual_average
 
 mean = get_l8_tile_annual_average(
     tile=(1, 62),  # WRS-2 path and row, also accepted as "001062"

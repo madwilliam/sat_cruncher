@@ -22,7 +22,7 @@ from rasterio.transform import array_bounds
 from rasterio.warp import reproject, Resampling
 
 
-from raster_util import average_scenes
+from .raster_util import average_scenes
 
 
 BUCKET = "sentinel-s2-l2a"
