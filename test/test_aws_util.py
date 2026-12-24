@@ -1,3 +1,9 @@
+import sys
+from pathlib import Path
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import unittest
 from unittest.mock import patch
 
@@ -63,3 +69,7 @@ class BandTests(unittest.TestCase):
             "32ABC", 2025, 10, bands=["B01"]
         )
         self.assertEqual(list(items[0].assets), ["coastal", "scl"])
+
+
+if __name__ == "__main__":
+    unittest.main()
