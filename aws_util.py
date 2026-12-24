@@ -24,13 +24,17 @@ BUCKET = "sentinel-s2-l2a"
 REGION = "eu-central-1"
 WORKERS = 4
 
+from botocore import UNSIGNED
+from botocore.config import Config
 
 s3 = boto3.client(
     "s3",
-    region_name=REGION,
-    config=Config(max_pool_connections=WORKERS)
+    region_name="eu-central-1",
+    config=Config(
+        signature_version=UNSIGNED,
+        max_pool_connections=WORKERS
+    )
 )
-
 
 # Native resolution asset paths
 BAND_PATHS = {
