@@ -80,6 +80,7 @@ def load_intersection_s1_S2_l8(gpkg_path):
     s2_aoi = s2[s2.intersects(geom)].copy()
     ls_aoi = ls[ls.intersects(geom)].copy()
     s1_aoi = s1[s1.intersects(geom)].copy()
+    s1_aoi.geometry = s1_aoi.intersection(geom)
     print("Sentinel-1:", len(s1_aoi))
     print("Sentinel-2:", len(s2_aoi))
     print("Landsat:", len(ls_aoi))

@@ -9,6 +9,7 @@ from .aws_util import (
     get_tile_annual_average_by_year_nvdi_and_cloud_masked,
 )
 from .progress_util import tile_progress
+from .s1_util import process_s1_tiles
 from .raster_util import NoAcquisitionsError
 
 
@@ -63,13 +64,3 @@ def process_l8_tiles(grid, output_dir, year, max_cloud_cover):
                 path, get_l8_tile_annual_average, tile, year, max_cloud_cover,
                 scan_progress=scans,
             )
-
-
-def process_s1_tiles(grid, output_dir, year):
-    """Placeholder only. No Sentinel-1 downloads or files are created."""
-    if grid is None or len(grid) == 0:
-        return
-    print(f"Skipping {len(grid)} Sentinel-1 frames for {year}: processing pending.")
-    for frame in grid.itertuples():
-        # TODO: Process this frame and save the result under output_dir.
-        pass

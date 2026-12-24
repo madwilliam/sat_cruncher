@@ -41,3 +41,19 @@ then Landsat 8 (AWS Requester Pays). Defaults in `main()` use the area in
 threshold applies only to Sentinel-2. The script saves one annual mean
 per tile under `/data`, skips existing files and reports tiles with no scenes.
 Run offline tests with `python -m unittest discover -s test`.
+
+## Sentinel-1 scene processing
+
+After the optical batches, `test.py` searches the
+[Planetary Computer Sentinel-1 RTC collection](https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-rtc)
+for dual-polarization scenes intersecting the AOI within each frame.
+Set `PC_SDK_SUBSCRIPTION_KEY` in the environment for imagery access.
+The catalog contains Copernicus Sentinel data processed by Catalyst
+and hosted by Microsoft under CC BY 4.0.
+
+Each unique scene is saved to `<output_dir>/s1/<year>/<scene_id>.tif`.
+These are full-scene, two-band float32 GeoTIFFs in VV, VH order. Each
+output pixel averages valid 10 m samples from a 3 × 3 block on that
+scene's projected grid. NoData, masked and non-finite samples are
+excluded. Empty cells are NaN. Cloudy observations are retained and no
+NDVI filter is applied. Existing scene files are skipped on restart.

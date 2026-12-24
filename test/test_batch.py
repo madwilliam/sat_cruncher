@@ -8,19 +8,22 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from pandas import DataFrame
+import geopandas as gpd
+from shapely.geometry import box
 
 from util import l8_util, s2_util
 
 
 class BatchTests(unittest.TestCase):
     def test_both_sensors_and_resume(self):
-        grid = (DataFrame({"frame": [1, 2]}), SimpleNamespace(tile=["28PDS", "28PDT"]),
+        grid = (gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)], crs=4326), SimpleNamespace(tile=["28PDS", "28PDT"]),
                 {"PATH": [1, 1], "ROW": [62, 62]})
         output = StringIO()
         with (
             TemporaryDirectory() as directory,
             redirect_stdout(output),
+            patch("util.s1_util.Client.open"),
+            patch("util.s1_util.get_s1_scenes", return_value=[]) as s1_search,
             patch("util.grid_utils.load_intersection_s1_S2_l8", return_value=grid),
             patch.object(s2_util, "get_s2_scan_list_by_tile_year_and_cloud_cover",
                          side_effect=[[], [1, 2], []]) as s2_search,
@@ -43,6 +46,6 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(s2_search.call_count, 3)
             l8_search.assert_called_once()
             self.assertEqual(l8_search.call_args.args[0], "001062")
-            self.assertIn("Skipping 2 Sentinel-1 frames", output.getvalue())
+            self.assertEqual(s1_search.call_count, 2)
             for label in ("Tiles:", "Scans:", "S2 28PDT", "L8 001062", "2/2", "1/1"):
                 self.assertIn(label, output.getvalue())

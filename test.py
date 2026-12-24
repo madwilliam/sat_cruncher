@@ -1,4 +1,4 @@
-"""Run annual tile processing. Landsat 8 uses AWS Requester Pays."""
+"""Run optical annual means and per-scene radar processing. Landsat 8 uses AWS Requester Pays."""
 from pathlib import Path
 
 from util.batch_util import process_l8_tiles, process_s1_tiles, process_s2_tiles
