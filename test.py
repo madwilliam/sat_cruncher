@@ -8,16 +8,14 @@ max_cloud_cover = 40
 items = get_s2_scan_list_by_tile_year_and_cloud_cover(
     tile=tile, year=year, max_cloud_cover=max_cloud_cover
 )
-first_item = items[0]
-# download_item(item,Path("/scratch") / tile)
-
+print(f'working on tile {tile} for {len(items)} scans ')
 ndvi_threshold = 0.3
 mean = None
 count = None
 for item in tqdm(items):
     cube = get_cube_cloud_masked_30m(item)
     cube = mask_nvdi(cube,ndvi_threshold)
-    if mean is not None:
+    if mean is None:
         mean = np.zeros(cube.shape, dtype=np.float32)
         count = np.zeros(cube.shape, dtype=np.uint32)
     valid = ~np.isnan(cube)
