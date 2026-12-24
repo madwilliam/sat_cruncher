@@ -333,7 +333,6 @@ def get_cube(item):
     ]
 
     arrays, metadata = load_s2_scene(item,bands=list(band_map.values()))
-    scl = arrays["scl"][0]
     arrays, metadata = load_s2_scene(
         item,
         bands=band_order

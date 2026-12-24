@@ -12,9 +12,12 @@ first_item = items[0]
 # download_item(item,Path("/scratch") / tile)
 
 ndvi_threshold = 0.3
-mean = np.zeros(shape, dtype=np.float32)
-count = np.zeros(shape, dtype=np.uint32)
+mean = None
+count = None
 for item in tqdm(items):
+    if mean is not None:
+        mean = np.zeros(shape, dtype=np.float32)
+        count = np.zeros(shape, dtype=np.uint32)
     cube = get_cube(item)
     cube = mask_nvdi(cube,ndvi_threshold)
     valid = ~np.isnan(cube)
