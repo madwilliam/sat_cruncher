@@ -58,7 +58,7 @@ def load_grids():
 
 def load_intersection_s1_S2_l8(gpkg_path):
     s1, s2, ls = load_grids()
-    aoi = gpd.read_file("/scratch/几内亚-s.gpkg").to_crs("EPSG:4326")
+    aoi = gpd.read_file(gpkg_path).to_crs("EPSG:4326")
     geom = aoi.geometry.union_all()
 
     s2_aoi = s2[s2.intersects(geom)].copy()

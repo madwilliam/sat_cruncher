@@ -2,13 +2,17 @@
 import gc
 
 import numpy as np
-from tqdm import tqdm
+from .progress_util import track_scans
+
+
+class NoAcquisitionsError(ValueError):
+    """No qualifying scenes for a tile."""
 
 
 def average_scenes(items, load_cube, *, scan_progress=None):
     """Average finite pixels from aligned cubes, keeping one scene in memory."""
     if not items:
-        raise ValueError("No valid acquisitions found.")
+        raise NoAcquisitionsError("No valid acquisitions found.")
 
     mean = None
     count = None
@@ -21,11 +25,7 @@ def average_scenes(items, load_cube, *, scan_progress=None):
 
     block_rows = 256
 
-    if scan_progress is not None:
-        scan_progress.reset(total=len(items))
-
-    for item in (tqdm(items) if scan_progress is None else items):
-
+    for item in track_scans(items, scan_progress):
         cube = load_cube(item)
 
         if mean is None:
@@ -52,10 +52,6 @@ def average_scenes(items, load_cube, *, scan_progress=None):
 
         del cube, valid
         gc.collect()
-        if scan_progress is not None:
-            scan_progress.update()
-            if scan_progress.n == len(items):
-                scan_progress.refresh()
 
     # Convert accumulated reflectance sums to annual means
     for y in range(0, mean.shape[1], block_rows):

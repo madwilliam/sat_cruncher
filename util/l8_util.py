@@ -142,7 +142,9 @@ def get_l8_cube_cloud_masked_30m(item, bands=None, *, client=None):
     return _load_cube(item, _bands(bands), _client(client))[0]
 
 
-def get_l8_tile_annual_average(tile, year, max_cloud_cover, bands=None, *, client=None):
+def get_l8_tile_annual_average(
+    tile, year, max_cloud_cover, bands=None, *, client=None, scan_progress=None
+):
     """Average QA-masked reflectance on the earliest qualifying scene's 30 m grid."""
     names = _bands(bands)
     client = _client(client)
@@ -156,4 +158,4 @@ def get_l8_tile_annual_average(tile, year, max_cloud_cover, bands=None, *, clien
         cube, target = _load_cube(item, names, client, target)
         return cube
 
-    return average_scenes(items, load_cube)
+    return average_scenes(items, load_cube, scan_progress=scan_progress)

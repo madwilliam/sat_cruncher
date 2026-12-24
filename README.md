@@ -32,3 +32,12 @@ is DN × 0.0000275 − 0.2.
 
 For individual scenes, pass an item from
 `get_l8_scan_list_by_tile_year_and_cloud_cover` to `get_l8_cube_cloud_masked_30m`.
+
+## Batch processing
+
+Run `python test.py` from the repository root to process Sentinel-2 and
+then Landsat 8 (AWS Requester Pays). Defaults in `main()` use the area in
+`/scratch/几内亚-s.gpkg`, year 2019 and up to 40% cloud cover. The 0.3 NDVI
+threshold applies only to Sentinel-2. The script saves one annual mean
+per tile under `/data`, skips existing files and reports tiles with no scenes.
+Run offline tests with `python -m unittest discover -s test`.

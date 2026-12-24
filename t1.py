@@ -1,9 +1,3 @@
-import sys
-from pathlib import Path
-
-if __name__ == "__main__" and not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-
 from util.aws_util import *
 
 
@@ -17,5 +11,4 @@ first_item = items[0]
 # download_item(item,Path("/scratch") / tile)
 
 ndvi_threshold = 0.3
-cube = get_cube(items[0])
-cube = mask_nvdi(cube,ndvi_threshold)
+cube = get_cube_cloud_masked_30m(first_item, ndvi_threshold=ndvi_threshold)
