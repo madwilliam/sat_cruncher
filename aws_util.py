@@ -43,6 +43,12 @@ BAND_PATHS = {
     "green": "R10m/B03.jp2",
     "red": "R10m/B04.jp2",
     "nir": "R10m/B08.jp2",
+    "coastal": "R60m/B01.jp2",
+    "rededge1": "R20m/B05.jp2",
+    "rededge2": "R20m/B06.jp2",
+    "rededge3": "R20m/B07.jp2",
+    "nir08": "R20m/B8A.jp2",
+    "water_vapor": "R60m/B09.jp2",
     "scl": "R20m/SCL.jp2"
 }
 
@@ -59,6 +65,12 @@ BAND_ORDER = [
 
 # Sentinel-2 metadata band IDs
 BAND_IDS = {
+    "coastal": 0,
+    "rededge1": 4,
+    "rededge2": 5,
+    "rededge3": 6,
+    "nir08": 8,
+    "water_vapor": 9,
     "blue": 1,
     "green": 2,
     "red": 3,
@@ -66,6 +78,31 @@ BAND_IDS = {
     "swir16": 11,
     "swir22": 12
 }
+
+
+_BAND_CODES = {
+    Path(BAND_PATHS[name]).stem: name for name in BAND_IDS
+}
+
+
+def _band_order(bands):
+    if bands is None:
+        return BAND_ORDER.copy()
+    if isinstance(bands, str):
+        bands = [bands]
+    names = [_BAND_CODES.get(b.upper(), b) for b in bands]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Select at least one band and avoid duplicates")
+    for name in names:
+        if name not in BAND_IDS:
+            raise ValueError(f"Unknown Sentinel-2 L2A spectral band: {name}")
+    return names
+
+
+def _required_bands(names, ndvi_threshold):
+    if ndvi_threshold is None:
+        return names
+    return list(dict.fromkeys([*names, "red", "nir"]))
 
 
 def read_s3_object(key):
@@ -98,11 +135,15 @@ def get_scene_cloud_cover(scene_prefix):
 def get_s2_scan_list_by_tile_year_and_cloud_cover(
     tile,
     year,
-    max_cloud_cover
+    max_cloud_cover,
+    bands=None,
+    ndvi_threshold=None
 ):
     """
     Discover Sentinel-2 L2A acquisitions directly on S3.
+    Require selected bands plus SCL and, for NDVI masking, red and NIR.
     """
+    required = _required_bands(_band_order(bands), ndvi_threshold)
 
     prefix = (
         f"tiles/{int(tile[:2])}/"
@@ -154,8 +195,8 @@ def get_s2_scan_list_by_tile_year_and_cloud_cover(
             return None
 
         assets = {
-            name: scene_prefix + relative_path
-            for name, relative_path in BAND_PATHS.items()
+            name: scene_prefix + BAND_PATHS[name]
+            for name in [*required, "scl"]
         }
 
         missing = [
@@ -317,6 +358,10 @@ def load_s2_scene(item, bands=None, verbose=True):
 
     if bands is None:
         bands = list(item.assets)
+    else:
+        if isinstance(bands, str):
+            bands = [bands]
+        bands = [_BAND_CODES.get(b.upper(), b) for b in bands]
 
     arrays = {}
     metadata = {}
@@ -335,10 +380,14 @@ def load_s2_scene(item, bands=None, verbose=True):
 
         for name in bands:
 
-            if name not in item.assets:
-                raise KeyError(f"Unknown band: {name}")
-
-            key = item.assets[name]
+            key = item.assets.get(name)
+            if key is None:
+                # Discovery also records JP2 files outside the original selection.
+                if name not in BAND_PATHS or not hasattr(item, "prefix"):
+                    raise KeyError(f"Unknown band: {name}")
+                key = item.prefix + BAND_PATHS[name]
+                if key not in getattr(item, "jp2_keys", ()):
+                    raise KeyError(f"Missing band: {name}")
 
             local_path = Path(tmp_dir) / f"{name}.jp2"
 
@@ -627,7 +676,9 @@ def get_cube_cloud_masked_30m(
     item,
     shift_x=0,
     shift_y=0,
-    ndvi_threshold=None
+    ndvi_threshold=None,
+    bands=None,
+    mask_bigger=True
 ):
     """
     Return a cloud-masked Sentinel-2 float32 reflectance cube.
@@ -637,14 +688,15 @@ def get_cube_cloud_masked_30m(
     -> surface reflectance -> optional 30 m NDVI masking.
 
     ndvi_threshold=None disables vegetation masking.
-    Shape: (6, H, W)
-    Band order: B11, B12, B02, B03, B04, B08
+    Shape: (len(bands), H, W). Accepts band names or codes in output order.
+    Default order: B11, B12, B02, B03, B04, B08
     """
 
-    # Load each band only once
+    names = _band_order(bands)
+    required = _required_bands(names, ndvi_threshold)
     arrays, metadata = load_s2_scene(
         item,
-        bands=BAND_ORDER + ["scl"]
+        bands=required + ["scl"]
     )
 
     scl = arrays.pop("scl")[0]
@@ -678,21 +730,27 @@ def get_cube_cloud_masked_30m(
     )
 
     cube = np.stack(
-        [arrays_30m[b] for b in BAND_ORDER],
+        [arrays_30m[b] for b in names],
         axis=0
     )
 
+    if ndvi_threshold is not None:
+        _mask_ndvi(cube, arrays_30m["nir"], arrays_30m["red"],
+                   ndvi_threshold, mask_bigger)
+
     del arrays_30m
     gc.collect()
-
-    if ndvi_threshold is not None:
-        mask_ndvi(cube, ndvi_threshold)
-
     return cube
 
 
-def mask_ndvi(cube, ndvi_threshold, mask_bigger=True):
+def mask_ndvi(cube, ndvi_threshold, mask_bigger=True, bands=None):
+    """Mask in place using the supplied cube order, which must include B04 and B08."""
+    names = _band_order(bands)
+    return _mask_ndvi(cube, cube[names.index("nir")], cube[names.index("red")],
+                      ndvi_threshold, mask_bigger)
 
+
+def _mask_ndvi(cube, nir, red, ndvi_threshold, mask_bigger):
     block_rows = 256
 
     for y in range(0, cube.shape[1], block_rows):
@@ -700,8 +758,8 @@ def mask_ndvi(cube, ndvi_threshold, mask_bigger=True):
         block = cube[:, y:y + block_rows, :]
 
         ndvi = calculate_ndvi(
-            block[5],
-            block[4]
+            nir[y:y + block_rows],
+            red[y:y + block_rows]
         )
 
         if mask_bigger:
@@ -725,12 +783,17 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
     year,
     ndvi_threshold,
     max_cloud_cover,
-    mask_bigger=True
+    mask_bigger=True,
+    bands=None
 ):
+    """Average selected bands in order, e.g. bands=["B05", "B8A"]."""
+    bands = _band_order(bands)
     items = get_s2_scan_list_by_tile_year_and_cloud_cover(
         tile=tile,
         year=year,
-        max_cloud_cover=max_cloud_cover
+        max_cloud_cover=max_cloud_cover,
+        bands=bands,
+        ndvi_threshold=ndvi_threshold
     )
 
     print(f"Working on tile {tile} for {len(items)} scans")
@@ -751,11 +814,10 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
 
     for item in tqdm(items):
 
-        cube = get_cube_cloud_masked_30m(item)
-
-        cube = mask_ndvi(
-            cube,
-            ndvi_threshold,
+        cube = get_cube_cloud_masked_30m(
+            item,
+            bands=bands,
+            ndvi_threshold=ndvi_threshold,
             mask_bigger=mask_bigger
         )
 
