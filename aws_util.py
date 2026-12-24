@@ -11,6 +11,7 @@ import re
 import gc
 
 import boto3
+from botocore import UNSIGNED
 from botocore.config import Config
 
 import rasterio
@@ -24,12 +25,9 @@ BUCKET = "sentinel-s2-l2a"
 REGION = "eu-central-1"
 WORKERS = 4
 
-from botocore import UNSIGNED
-from botocore.config import Config
-
 s3 = boto3.client(
     "s3",
-    region_name="eu-central-1",
+    region_name=REGION,
     config=Config(
         signature_version=UNSIGNED,
         max_pool_connections=WORKERS
@@ -74,12 +72,26 @@ def read_s3_object(key):
 
     response = s3.get_object(
         Bucket=BUCKET,
-        Key=key,
-        RequestPayer="requester"
+        Key=key
     )
 
     with response["Body"] as body:
         return body.read()
+
+
+def get_scene_cloud_cover(scene_prefix):
+    """Read tile-level cloud percentage from the original XML metadata."""
+    key = scene_prefix.rstrip("/") + "/metadata.xml"
+    root = ET.fromstring(read_s3_object(key))
+
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "CLOUDY_PIXEL_PERCENTAGE":
+            value = float(elem.text)
+            if not 0 <= value <= 100:
+                raise ValueError(f"Invalid cloud percentage: {value}")
+            return value
+
+    raise ValueError(f"Missing CLOUDY_PIXEL_PERCENTAGE: {key}")
 
 
 def get_s2_scan_list_by_tile_year_and_cloud_cover(
@@ -102,8 +114,7 @@ def get_s2_scan_list_by_tile_year_and_cloud_cover(
 
     for page in paginator.paginate(
         Bucket=BUCKET,
-        Prefix=prefix,
-        RequestPayer="requester"
+        Prefix=prefix
     ):
         for obj in page.get("Contents", []):
 
@@ -131,12 +142,14 @@ def get_s2_scan_list_by_tile_year_and_cloud_cover(
 
         info = json.loads(read_s3_object(metadata_key))
 
-        cloud_cover = info.get("cloudyPixelPercentage")
-
-        if cloud_cover is None:
+        try:
+            cloud_cover = get_scene_cloud_cover(scene_prefix)
+        except Exception as e:
+            print(f"Skipping {scene_prefix}: cloud metadata unavailable: {e}")
             return None
 
-        if float(cloud_cover) >= max_cloud_cover:
+        # Match query_s2_tile.py: include scenes at the threshold.
+        if cloud_cover > max_cloud_cover:
             return None
 
         assets = {
@@ -215,10 +228,7 @@ def download_item(item, out_dir):
         s3.download_file(
             BUCKET,
             key,
-            str(dst),
-            ExtraArgs={
-                "RequestPayer": "requester"
-            }
+            str(dst)
         )
 
     print(f"Downloaded {item.id} to {out_dir}")
@@ -334,10 +344,7 @@ def load_s2_scene(item, bands=None, verbose=True):
             s3.download_file(
                 BUCKET,
                 key,
-                str(local_path),
-                ExtraArgs={
-                    "RequestPayer": "requester"
-                }
+                str(local_path)
             )
 
             with rasterio.open(local_path) as src:
