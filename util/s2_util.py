@@ -787,7 +787,9 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
     ndvi_threshold,
     max_cloud_cover,
     mask_bigger=True,
-    bands=None
+    bands=None,
+    *,
+    scan_progress=None
 ):
     """Average selected bands in order, e.g. bands=["B05", "B8A"]."""
     bands = _band_order(bands)
@@ -806,4 +808,4 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
             item, bands=bands, ndvi_threshold=ndvi_threshold, mask_bigger=mask_bigger
         )
 
-    return average_scenes(items, load_cube)
+    return average_scenes(items, load_cube, scan_progress=scan_progress)

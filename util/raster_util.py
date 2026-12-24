@@ -5,7 +5,7 @@ import numpy as np
 from tqdm import tqdm
 
 
-def average_scenes(items, load_cube):
+def average_scenes(items, load_cube, *, scan_progress=None):
     """Average finite pixels from aligned cubes, keeping one scene in memory."""
     if not items:
         raise ValueError("No valid acquisitions found.")
@@ -21,7 +21,10 @@ def average_scenes(items, load_cube):
 
     block_rows = 256
 
-    for item in tqdm(items):
+    if scan_progress is not None:
+        scan_progress.reset(total=len(items))
+
+    for item in (tqdm(items) if scan_progress is None else items):
 
         cube = load_cube(item)
 
@@ -49,6 +52,10 @@ def average_scenes(items, load_cube):
 
         del cube, valid
         gc.collect()
+        if scan_progress is not None:
+            scan_progress.update()
+            if scan_progress.n == len(items):
+                scan_progress.refresh()
 
     # Convert accumulated reflectance sums to annual means
     for y in range(0, mean.shape[1], block_rows):
