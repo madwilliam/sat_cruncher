@@ -35,6 +35,10 @@ def load_grids():
     else:
         s2 = gpd.read_parquet(s2_save_path)
 
+    return s1, s2, load_l8_grid()
+
+
+def load_l8_grid():
     if not os.path.exists(l8_save_path):
         # Landsat WRS-2 descending grid (daytime)
         ls_url = (
@@ -53,7 +57,19 @@ def load_grids():
     else:
         ls = gpd.read_parquet(l8_save_path)
 
-    return s1, s2, ls
+    return ls
+
+
+def best_l8_tile(gpkg_path, grid):
+    """Return the WRS-2 path/row with the largest positive AOI overlap."""
+    area = gpd.read_file(gpkg_path).to_crs(grid.crs).geometry.union_all()
+    candidates = grid[grid.intersects(area)].copy()
+    candidates.geometry = candidates.intersection(area)
+    overlap = candidates.to_crs("EPSG:6933").area
+    if not (overlap > 0).any():
+        raise ValueError(f"No Landsat tile overlaps the area in {gpkg_path}")
+    best = candidates.iloc[overlap.argmax()]
+    return int(best["PATH"]), int(best["ROW"])
 
 
 def load_intersection_s1_S2_l8(gpkg_path):
