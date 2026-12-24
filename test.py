@@ -15,11 +15,11 @@ ndvi_threshold = 0.3
 mean = None
 count = None
 for item in tqdm(items):
-    if mean is not None:
-        mean = np.zeros(shape, dtype=np.float32)
-        count = np.zeros(shape, dtype=np.uint32)
-    cube = get_cube(item)
+    cube = get_cube_cloud_masked_30m(item)
     cube = mask_nvdi(cube,ndvi_threshold)
+    if mean is not None:
+        mean = np.zeros(cube.shape, dtype=np.float32)
+        count = np.zeros(cube.shape, dtype=np.uint32)
     valid = ~np.isnan(cube)
     count[valid] += 1
     mean[valid] += (cube[valid] - mean[valid]) / count[valid]

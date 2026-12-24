@@ -313,7 +313,7 @@ def calculate_ndvi(nir, red):
 
     return ndvi
 
-def get_cube(item):
+def get_cube_cloud_masked_30m(item):
     band_map = {
         "B11": "swir16",
         "B12": "swir22",
