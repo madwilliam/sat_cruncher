@@ -22,7 +22,7 @@ from rasterio.transform import array_bounds
 from rasterio.warp import reproject, Resampling
 
 
-from .raster_util import average_scenes
+from .raster_util import average_scenes, write_tile_geotiff
 
 
 BUCKET = "sentinel-s2-l2a"
@@ -709,7 +709,9 @@ def get_cube_cloud_masked_30m(
     shift_y=0,
     ndvi_threshold=None,
     bands=None,
-    mask_bigger=True
+    mask_bigger=True,
+    *,
+    return_grid=False
 ):
     """
     Return a cloud-masked Sentinel-2 float32 reflectance cube.
@@ -771,6 +773,9 @@ def get_cube_cloud_masked_30m(
 
     del arrays_30m
     gc.collect()
+    if return_grid:
+        meta = metadata_30m[names[0]]
+        return cube, (meta["shape"], meta["transform"], meta["crs"])
     return cube
 
 
@@ -789,7 +794,8 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
     mask_bigger=True,
     bands=None,
     *,
-    scan_progress=None
+    scan_progress=None,
+    output_path=None
 ):
     """Average selected bands in order, e.g. bands=["B05", "B8A"]."""
     bands = _band_order(bands)
@@ -803,9 +809,21 @@ def get_tile_annual_average_by_year_nvdi_and_cloud_masked(
 
     print(f"Working on tile {tile} for {len(items)} scans")
 
-    def load_cube(item):
-        return get_cube_cloud_masked_30m(
-            item, bands=bands, ndvi_threshold=ndvi_threshold, mask_bigger=mask_bigger
-        )
+    target = None
 
-    return average_scenes(items, load_cube, scan_progress=scan_progress)
+    def load_cube(item):
+        nonlocal target
+        cube, grid = get_cube_cloud_masked_30m(
+            item, bands=bands, ndvi_threshold=ndvi_threshold,
+            mask_bigger=mask_bigger, return_grid=True
+        )
+        if target is not None and target != grid:
+            raise ValueError(f"Misaligned Sentinel-2 acquisitions for {tile}")
+        target = grid
+        return cube
+
+    mean = average_scenes(items, load_cube, scan_progress=scan_progress)
+    if output_path is not None:
+        codes = [Path(BAND_PATHS[name]).stem for name in bands]
+        write_tile_geotiff(output_path, mean, target, codes)
+    return mean

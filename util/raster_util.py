@@ -1,7 +1,11 @@
 """Shared reflectance cube operations."""
 import gc
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+import rasterio
+
 from .progress_util import track_scans
 
 
@@ -72,3 +76,24 @@ def average_scenes(items, load_cube, *, scan_progress=None):
     gc.collect()
 
     return mean
+
+
+def write_tile_geotiff(path, cube, grid, bands):
+    """Publish a complete georeferenced reflectance tile for resumable runs."""
+    shape, transform, crs = grid
+    if cube.shape != (len(bands), *shape) or crs is None or transform is None:
+        raise ValueError("Tile dimensions, band names and georeferencing must match")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temporary = Path(folder) / "tile.tif"
+        with rasterio.open(
+            temporary, "w", driver="GTiff", height=shape[0], width=shape[1],
+            count=len(bands), dtype="float32", crs=crs, transform=transform,
+            nodata=np.nan, tiled=True, compress="deflate", predictor=3,
+            interleave="band", BIGTIFF="IF_SAFER",
+        ) as dst:
+            for index, name in enumerate(bands, 1):
+                dst.set_band_description(index, name)
+                dst.write(cube[index - 1], index)
+        temporary.replace(path)

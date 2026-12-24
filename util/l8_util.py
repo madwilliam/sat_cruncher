@@ -12,7 +12,7 @@ import numpy as np
 import rasterio
 from rasterio.warp import reproject, Resampling
 
-from .raster_util import average_scenes
+from .raster_util import average_scenes, write_tile_geotiff
 
 
 L8_BUCKET = "usgs-landsat"
@@ -143,7 +143,7 @@ def get_l8_cube_cloud_masked_30m(item, bands=None, *, client=None):
 
 
 def get_l8_tile_annual_average(
-    tile, year, max_cloud_cover, bands=None, *, client=None, scan_progress=None
+    tile, year, max_cloud_cover, bands=None, *, client=None, scan_progress=None, output_path=None
 ):
     """Average QA-masked reflectance on the earliest qualifying scene's 30 m grid."""
     names = _bands(bands)
@@ -158,4 +158,7 @@ def get_l8_tile_annual_average(
         cube, target = _load_cube(item, names, client, target)
         return cube
 
-    return average_scenes(items, load_cube, scan_progress=scan_progress)
+    mean = average_scenes(items, load_cube, scan_progress=scan_progress)
+    if output_path is not None:
+        write_tile_geotiff(output_path, mean, target, names)
+    return mean

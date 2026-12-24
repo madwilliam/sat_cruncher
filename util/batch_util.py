@@ -1,8 +1,5 @@
 """Sensor-specific tile loops and resumable annual mean output."""
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-
-import numpy as np
 
 from .aws_util import (
     get_l8_tile_annual_average,
@@ -18,21 +15,11 @@ def _process_tile(path, compute, *args, scan_progress):
         print(f"Skipping existing {path}")
         return
     try:
-        mean = compute(*args, scan_progress=scan_progress)
+        compute(*args, scan_progress=scan_progress, output_path=path)
     except NoAcquisitionsError as exc:
         print(f"Skipping {path.name}: {exc}")
         return
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Only a complete file should be skipped when resuming a batch.
-    tmp = NamedTemporaryFile(dir=path.parent, suffix=".npy", delete=False)
-    temp_path = Path(tmp.name)
-    try:
-        with tmp:
-            np.save(tmp, mean)
-        temp_path.replace(path)
-    finally:
-        temp_path.unlink(missing_ok=True)
     print(f"Saved {path}")
 
 
@@ -43,7 +30,7 @@ def process_s2_tiles(grid, output_dir, year, max_cloud_cover, ndvi_threshold, ma
         for _, tile, scans in batch:
             path = Path(output_dir) / (
                 f"s2{tile}_mean_cloudmax_{year}_{max_cloud_cover}"
-                f"_ndvi_{sign}{ndvi_threshold}.npy"
+                f"_ndvi_{sign}{ndvi_threshold}.tif"
             )
             _process_tile(
                 path, get_tile_annual_average_by_year_nvdi_and_cloud_masked,
@@ -59,7 +46,7 @@ def process_l8_tiles(grid, output_dir, year, max_cloud_cover):
     print("Landsat 8 uses AWS Requester Pays.")
     with tile_progress(jobs) as batch:
         for _, tile, scans in batch:
-            path = Path(output_dir) / f"l8{tile}_mean_cloudmax_{year}_{max_cloud_cover}.npy"
+            path = Path(output_dir) / f"l8{tile}_mean_cloudmax_{year}_{max_cloud_cover}.tif"
             _process_tile(
                 path, get_l8_tile_annual_average, tile, year, max_cloud_cover,
                 scan_progress=scans,

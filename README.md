@@ -57,3 +57,12 @@ output pixel averages valid 10 m samples from a 3 × 3 block on that
 scene's projected grid. NoData, masked and non-finite samples are
 excluded. Empty cells are NaN. Cloudy observations are retained and no
 NDVI filter is applied. Existing scene files are skipped on restart.
+
+## Tile output format
+
+Sentinel-2 and Landsat 8 annual means are saved as compressed 30 m float32
+GeoTIFFs with the processing grid's CRS and transform, band codes in output
+order, and NaN for NoData. Both annual averaging functions accept an optional
+`output_path` for GeoTIFF export and still return the mean array. Sentinel-1
+continues to use one GeoTIFF per scene. Batch resume checks for completed
+`.tif` files. Existing `.npy` files are left untouched and do not skip processing.

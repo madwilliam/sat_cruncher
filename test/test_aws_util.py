@@ -5,6 +5,9 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import unittest
+from tempfile import TemporaryDirectory
+
+import rasterio
 from unittest.mock import patch
 
 import numpy as np
@@ -43,6 +46,21 @@ class BandTests(unittest.TestCase):
         self.assertEqual(load.call_args.kwargs["bands"],
                          ["nir08", "rededge1", "red", "nir", "scl"])
         np.testing.assert_allclose(result, [[[.8, np.nan]], [[.4, np.nan]]])
+
+    @patch.object(aws, "get_s2_scan_list_by_tile_year_and_cloud_cover", return_value=[1])
+    @patch.object(aws, "load_s2_scene", side_effect=scene)
+    def test_custom_geotiff(self, load, discover):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.tif"
+            mean = aws.get_tile_annual_average_by_year_nvdi_and_cloud_masked(
+                "32ABC", 2025, 0, 20, False, bands=["B8A", "B05"], output_path=path
+            )
+            with rasterio.open(path) as src:
+                self.assertEqual(src.descriptions, ("B8A", "B05"))
+                self.assertEqual(src.transform, Affine(30, 0, 500000, 0, -30, 600000))
+                self.assertEqual(src.crs.to_epsg(), 32632)
+                np.testing.assert_allclose(src.read(), mean)
+                self.assertTrue(src.read(masked=True).mask[:, 0, 1].all())
 
     def test_reordered_mask(self):
         cube = np.array([[[3., 1.]], [[1., 3.]]])
