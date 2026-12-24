@@ -9,16 +9,16 @@ from .output_util import save_outputs
 from .progress_util import tile_progress
 from .s1_util import process_s1_tiles
 from .raster_util import NoAcquisitionsError
-
+import os
 
 def _process_tile(path, compute, *args, scan_progress, save_geotiff, save_npy):
     def write(output):
         compute(*args, scan_progress=scan_progress, output_path=output)
-
-    try:
-        save_outputs(path, write, save_geotiff=save_geotiff, save_npy=save_npy)
-    except NoAcquisitionsError as exc:
-        print(f"Skipping {path.name}: {exc}")
+    if not os.path.exists(path):
+        try:
+            save_outputs(path, write, save_geotiff=save_geotiff, save_npy=save_npy)
+        except NoAcquisitionsError as exc:
+            print(f"Skipping {path.name}: {exc}")
 
 
 def process_s2_tiles(grid, output_dir, year, max_cloud_cover, ndvi_threshold, mask_bigger,
