@@ -1,108 +1,383 @@
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from types import SimpleNamespace
+from tempfile import TemporaryDirectory
+from functools import lru_cache
+import xml.etree.ElementTree as ET
+import json
+import re
+import gc
+
 import boto3
-from botocore import UNSIGNED
 from botocore.config import Config
-from pystac_client import Client
-import requests
+
 import rasterio
 import numpy as np
 from affine import Affine
 from rasterio.transform import array_bounds
 from rasterio.warp import reproject, Resampling
-import gc
 
 
-def get_s2_scan_list_by_tile_year_and_cloud_cover(tile, year, max_cloud_cover):
-    catalog = Client.open("https://earth-search.aws.element84.com/v1")
-    col = "sentinel-2-c1-l2a"
-    search = catalog.search(
-        collections=[col],
-        datetime=f"{year}-01-01/{year}-12-31",
-        query={
-            "grid:code": {"eq": f"MGRS-{tile}"},
-            "eo:cloud_cover": {"lt": max_cloud_cover},
-        },
+BUCKET = "sentinel-s2-l2a"
+REGION = "eu-central-1"
+WORKERS = 4
+
+
+s3 = boto3.client(
+    "s3",
+    region_name=REGION,
+    config=Config(max_pool_connections=WORKERS)
+)
+
+
+# Native resolution asset paths
+BAND_PATHS = {
+    "swir16": "R20m/B11.jp2",
+    "swir22": "R20m/B12.jp2",
+    "blue": "R10m/B02.jp2",
+    "green": "R10m/B03.jp2",
+    "red": "R10m/B04.jp2",
+    "nir": "R10m/B08.jp2",
+    "scl": "R20m/SCL.jp2"
+}
+
+
+BAND_ORDER = [
+    "swir16",
+    "swir22",
+    "blue",
+    "green",
+    "red",
+    "nir"
+]
+
+
+# Sentinel-2 metadata band IDs
+BAND_IDS = {
+    "blue": 1,
+    "green": 2,
+    "red": 3,
+    "nir": 7,
+    "swir16": 11,
+    "swir22": 12
+}
+
+
+def read_s3_object(key):
+    """Read a small S3 object into memory."""
+
+    response = s3.get_object(
+        Bucket=BUCKET,
+        Key=key,
+        RequestPayer="requester"
     )
-    return sorted(search.items(), key=lambda x: x.datetime)
 
-def download_item(item,out_dir):
+    with response["Body"] as body:
+        return body.read()
+
+
+def get_s2_scan_list_by_tile_year_and_cloud_cover(
+    tile,
+    year,
+    max_cloud_cover
+):
+    """
+    Discover Sentinel-2 L2A acquisitions directly on S3.
+    """
+
+    prefix = (
+        f"tiles/{int(tile[:2])}/"
+        f"{tile[2]}/{tile[3:]}/{year}/"
+    )
+
+    paginator = s3.get_paginator("list_objects_v2")
+
+    scenes = defaultdict(set)
+
+    for page in paginator.paginate(
+        Bucket=BUCKET,
+        Prefix=prefix,
+        RequestPayer="requester"
+    ):
+        for obj in page.get("Contents", []):
+
+            key = obj["Key"]
+            parts = key.split("/")
+
+            if len(parts) < 9:
+                continue
+
+            scene_prefix = "/".join(parts[:8]) + "/"
+
+            scenes[scene_prefix].add(key)
+
+    print(f"Total acquisitions found: {len(scenes)}")
+
+    def process_scene(scene):
+
+        scene_prefix, keys = scene
+
+        metadata_key = scene_prefix + "tileInfo.json"
+
+        if metadata_key not in keys:
+            print(f"Missing metadata: {scene_prefix}")
+            return None
+
+        info = json.loads(read_s3_object(metadata_key))
+
+        cloud_cover = info.get("cloudyPixelPercentage")
+
+        if cloud_cover is None:
+            return None
+
+        if float(cloud_cover) >= max_cloud_cover:
+            return None
+
+        assets = {
+            name: scene_prefix + relative_path
+            for name, relative_path in BAND_PATHS.items()
+        }
+
+        missing = [
+            name
+            for name, key in assets.items()
+            if key not in keys
+        ]
+
+        if missing:
+            print(f"Skipping {scene_prefix}: missing {missing}")
+            return None
+
+        timestamp = datetime.fromisoformat(
+            info["timestamp"].replace("Z", "+00:00")
+        )
+
+        return SimpleNamespace(
+            id=info.get("productName", scene_prefix),
+            datetime=timestamp,
+            prefix=scene_prefix,
+            product_path=info["productPath"],
+            cloud_cover=float(cloud_cover),
+            properties={
+                "eo:cloud_cover": float(cloud_cover)
+            },
+            assets=assets,
+            jp2_keys=sorted(
+                key for key in keys
+                if key.lower().endswith(".jp2")
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as executor:
+        items = list(
+            executor.map(process_scene, scenes.items())
+        )
+
+    items = [
+        item for item in items
+        if item is not None
+    ]
+
+    items.sort(key=lambda x: x.datetime)
+
+    print(f"Valid acquisitions: {len(items)}")
+
+    return items
+
+
+def download_item(item, out_dir):
+    """
+    Download all JP2 imagery in one acquisition.
+
+    Preserve native resolution subdirectories.
+    """
+
+    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    s3 = boto3.client(
-        "s3", region_name="us-west-2", config=Config(signature_version=UNSIGNED)
-    )
+    for key in item.jp2_keys:
 
-    for name, asset in item.assets.items():
-        u = urlparse(asset.href)
-        if not u.path.lower().endswith((".tif", ".tiff")):
-            continue
+        relative_path = key.removeprefix(item.prefix)
 
-        dst = out_dir / Path(unquote(u.path)).name
-        if u.scheme == "s3":
-            s3.download_file(u.netloc, unquote(u.path.lstrip("/")), str(dst))
-        else:
-            r = requests.get(asset.href, timeout=60)
-            r.raise_for_status()
-            dst.write_bytes(r.content)
+        dst = out_dir / relative_path
+
+        dst.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        s3.download_file(
+            BUCKET,
+            key,
+            str(dst),
+            ExtraArgs={
+                "RequestPayer": "requester"
+            }
+        )
 
     print(f"Downloaded {item.id} to {out_dir}")
 
 
+@lru_cache(maxsize=128)
+def get_s2_radiometry(product_path):
+    """
+    Read reflectance quantification and additive offsets
+    from Sentinel-2 L2A product metadata.
+    """
+
+    key = product_path.rstrip("/") + "/metadata.xml"
+
+    root = ET.fromstring(read_s3_object(key))
+
+    elements = {}
+
+    for elem in root.iter():
+
+        name = elem.tag.split("}")[-1]
+
+        elements.setdefault(name, []).append(elem)
+
+    quantification = None
+
+    for name in (
+        "BOA_QUANTIFICATION_VALUE",
+        "L2A_BOA_QUANTIFICATION_VALUE",
+        "QUANTIFICATION_VALUE"
+    ):
+        if name in elements:
+            quantification = float(elements[name][0].text)
+            break
+
+    if quantification is None or quantification <= 0:
+        raise ValueError(
+            f"Invalid quantification value: {product_path}"
+        )
+
+    offsets = {}
+
+    for elem in elements.get("BOA_ADD_OFFSET", []):
+
+        band_id = int(elem.attrib["band_id"])
+
+        offsets[band_id] = float(elem.text)
+
+    # Obtain processing baseline
+    baseline = None
+
+    if "PROCESSING_BASELINE" in elements:
+        baseline = float(
+            elements["PROCESSING_BASELINE"][0].text
+        )
+
+    else:
+        match = re.search(r"_N(\d{4})_", product_path)
+
+        if match:
+            baseline = int(match.group(1)) / 100
+
+    if not offsets:
+
+        if baseline is None or baseline >= 4.0:
+            raise ValueError(
+                f"Missing BOA offsets: {product_path}"
+            )
+
+        # Older products have no additive offset
+        offsets = {
+            band_id: 0.0
+            for band_id in BAND_IDS.values()
+        }
+
+    return quantification, offsets
+
 
 def load_s2_scene(item, bands=None, verbose=True):
     """
-    Load Sentinel-2 GeoTIFF assets directly into memory.
+    Load selected Sentinel-2 native JP2 bands into memory.
 
-    Parameters
-    ----------
-    item : pystac.Item
-        Sentinel-2 STAC item.
-    bands : list[str] or None
-        Selected asset names. None loads all GeoTIFF assets.
-    verbose : bool
-        Print array dimensions and memory usage.
-
-    Returns
-    -------
-    arrays : dict
-        NumPy arrays indexed by asset name.
-    metadata : dict
-        Raster metadata indexed by asset name.
+    Temporary JP2 files are deleted immediately after reading.
     """
+
+    if bands is None:
+        bands = list(item.assets)
 
     arrays = {}
     metadata = {}
 
-    with rasterio.Env(
-        AWS_NO_SIGN_REQUEST="YES",
-        AWS_REGION="us-west-2",
-        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"
-    ):
-        for name, asset in item.assets.items():
+    spectral_bands = [
+        name for name in bands
+        if name in BAND_IDS
+    ]
 
-            if bands is not None and name not in bands:
-                continue
+    if spectral_bands:
+        quantification, offsets = get_s2_radiometry(
+            item.product_path
+        )
 
-            if not urlparse(asset.href).path.lower().endswith(
-                (".tif", ".tiff")
-            ):
-                continue
+    with TemporaryDirectory() as tmp_dir:
 
-            with rasterio.open(asset.href) as src:
+        for name in bands:
 
-                arrays[name] = src.read()
+            if name not in item.assets:
+                raise KeyError(f"Unknown band: {name}")
+
+            key = item.assets[name]
+
+            local_path = Path(tmp_dir) / f"{name}.jp2"
+
+            s3.download_file(
+                BUCKET,
+                key,
+                str(local_path),
+                ExtraArgs={
+                    "RequestPayer": "requester"
+                }
+            )
+
+            with rasterio.open(local_path) as src:
+
+                arrays[name] = src.read(1)[None, ...]
+
+                if src.crs is None:
+                    raise ValueError(
+                        f"Missing CRS: {key}"
+                    )
+
+                # Spectral bands: raw DN to reflectance
+                if name in BAND_IDS:
+
+                    band_id = BAND_IDS[name]
+
+                    if band_id not in offsets:
+                        raise ValueError(
+                            f"Missing offset for {name}"
+                        )
+
+                    scale = 1.0 / quantification
+
+                    offset = (
+                        offsets[band_id] / quantification
+                    )
+
+                else:
+                    # SCL is categorical
+                    scale = 1.0
+                    offset = 0.0
 
                 metadata[name] = {
                     "crs": src.crs,
                     "transform": src.transform,
                     "resolution": src.res,
-                    "nodata": src.nodata,
+                    "nodata": 0,
                     "shape": src.shape,
                     "dtype": src.dtypes,
-                    "scales": src.scales,
-                    "offsets": src.offsets
+                    "scales": (scale,),
+                    "offsets": (offset,)
                 }
+
+            local_path.unlink()
 
             if verbose:
                 print(
@@ -112,7 +387,10 @@ def load_s2_scene(item, bands=None, verbose=True):
                 )
 
     if verbose:
-        total_mb = sum(arr.nbytes for arr in arrays.values()) / 1e6
+
+        total_mb = sum(
+            arr.nbytes for arr in arrays.values()
+        ) / 1e6
 
         print(f"\nScene: {item.id}")
         print(f"Total memory: {total_mb:.2f} MB")
@@ -120,28 +398,18 @@ def load_s2_scene(item, bands=None, verbose=True):
     return arrays, metadata
 
 
-
 def resample_s2_scene(
     arrays,
     metadata,
     target_res=30,
     shift_x=0,
-    shift_y=0
+    shift_y=0,
+    convert_to_reflectance=True
 ):
     """
-    Resample all Sentinel-2 bands to a common grid
-    and convert digital numbers to surface reflectance.
-
-    Parameters
-    ----------
-    target_res : float
-        Target pixel resolution in meters.
-    shift_x : float
-        Horizontal grid shift in meters.
-        Positive = east/right, negative = west/left.
-    shift_y : float
-        Vertical grid shift in meters.
-        Positive = north/up, negative = south/down.
+    Average valid native-resolution DN into a float32 common grid.
+    If convert_to_reflectance=False, retain the original scale/offset
+    in the metadata for a later in-place reflectance conversion.
     """
 
     output = {}
@@ -154,14 +422,23 @@ def resample_s2_scene(
         ref["transform"]
     )
 
-    width = int(np.ceil((xmax - xmin) / target_res))
-    height = int(np.ceil((ymax - ymin) / target_res))
+    width = int(
+        np.ceil((xmax - xmin) / target_res)
+    )
+
+    height = int(
+        np.ceil((ymax - ymin) / target_res)
+    )
 
     dst_crs = ref["crs"]
 
     dst_transform = Affine(
-        target_res, 0, xmin + shift_x,
-        0, -target_res, ymax + shift_y
+        target_res,
+        0,
+        xmin + shift_x,
+        0,
+        -target_res,
+        ymax + shift_y
     )
 
     print(f"Target resolution: {target_res} m")
@@ -191,13 +468,10 @@ def resample_s2_scene(
             dst_nodata=np.nan,
 
             resampling=Resampling.average,
-            num_threads=4
+            num_threads=WORKERS
         )
 
-        # Convert DN to surface reflectance in place
-        dst *= m["scales"][0]
-        dst += m["offsets"][0]
-
+        # Preserve fractional DN averages and NaN NoData in float32.
         output[name] = dst
 
         output_metadata[name] = {
@@ -208,8 +482,8 @@ def resample_s2_scene(
             "shape": (height, width),
             "dtype": ("float32",),
             "nodata": np.nan,
-            "scales": (1.0,),
-            "offsets": (0.0,)
+            "scales": m["scales"],
+            "offsets": m["offsets"]
         }
 
         print(
@@ -219,7 +493,36 @@ def resample_s2_scene(
             f"{dst.nbytes / 1024**2:.2f} MiB"
         )
 
+    if convert_to_reflectance:
+        convert_s2_dn_to_reflectance(output, output_metadata)
+
     return output, output_metadata
+
+
+def convert_s2_dn_to_reflectance(arrays, metadata):
+    """
+    Convert averaged float32 DN to surface reflectance in place.
+
+    The arrays must already have been downsampled with NoData excluded
+    and encoded as NaN. Reset scales/offsets after conversion so they
+    cannot accidentally be applied twice.
+    """
+    for name, arr in arrays.items():
+        if name not in BAND_IDS:
+            continue
+
+        if arr.dtype != np.float32:
+            raise TypeError(f"{name}: expected downsampled float32 DN.")
+
+        m = metadata[name]
+        arr *= m["scales"][0]
+        arr += m["offsets"][0]
+
+        m["scales"] = (1.0,)
+        m["offsets"] = (0.0,)
+
+    return arrays, metadata
+
 
 def apply_s2_cloud_mask(
     arrays,
@@ -229,7 +532,7 @@ def apply_s2_cloud_mask(
     invalid_classes=(0, 1, 3, 8, 9, 10, 11)
 ):
     """
-    Apply SCL cloud mask to native-resolution bands in place.
+    Apply SCL mask at native resolution before downsampling.
     """
 
     cloud_mask = np.isin(
@@ -243,7 +546,6 @@ def apply_s2_cloud_mask(
 
         m = metadata[name]
 
-        # Reuse masks for bands sharing the same grid
         grid_key = (
             m["shape"],
             m["transform"],
@@ -269,20 +571,15 @@ def apply_s2_cloud_mask(
                 dst_nodata=1,
 
                 resampling=Resampling.nearest,
-                num_threads=4
+                num_threads=WORKERS
             )
 
             mask_cache[grid_key] = dst_mask.astype(bool)
 
         mask = mask_cache[grid_key]
 
-        # Set invalid pixels to native NoData
-        nodata = m["nodata"]
-
-        if nodata is None:
-            raise ValueError(f"{name} has no NoData value.")
-
-        arr[:, mask] = nodata
+        # Sentinel-2 native DN=0 means NoData
+        arr[:, mask] = 0
 
         print(
             f"{name:10s} "
@@ -291,7 +588,9 @@ def apply_s2_cloud_mask(
 
     return arrays, metadata
 
+
 def calculate_ndvi(nir, red):
+
     denominator = nir + red
 
     ndvi = np.full(
@@ -305,71 +604,99 @@ def calculate_ndvi(nir, red):
         denominator,
         out=ndvi,
         where=(
-            np.isfinite(nir) &
-            np.isfinite(red) &
-            (denominator != 0)
+            np.isfinite(nir)
+            & np.isfinite(red)
+            & (denominator != 0)
         )
     )
 
     return ndvi
 
-def get_cube_cloud_masked_30m(item):
-    band_map = {
-        "B11": "swir16",
-        "B12": "swir22",
-        "B2": "blue",
-        "B3": "green",
-        "B4": "red",
-        "B8": "nir"
-    }
 
-    band_order = [
-        "swir16",  # B11
-        "swir22",  # B12
-        "blue",    # B2
-        "green",   # B3
-        "red",     # B4
-        "nir"      # B8
-    ]
+def get_cube_cloud_masked_30m(
+    item,
+    shift_x=0,
+    shift_y=0,
+    ndvi_threshold=None
+):
+    """
+    Return a cloud-masked Sentinel-2 float32 reflectance cube.
 
-    arrays, metadata = load_s2_scene(item,bands=list(band_map.values()))
+    Processing order:
+    native uint16 DN -> native SCL mask -> float32 DN at 30 m
+    -> surface reflectance -> optional 30 m NDVI masking.
+
+    ndvi_threshold=None disables vegetation masking.
+    Shape: (6, H, W)
+    Band order: B11, B12, B02, B03, B04, B08
+    """
+
+    # Load each band only once
     arrays, metadata = load_s2_scene(
         item,
-        bands=band_order
+        bands=BAND_ORDER + ["scl"]
     )
-    scl_arrays, scl_metadata = load_s2_scene(
-        item,
-        bands=["scl"]
-    )
+
+    scl = arrays.pop("scl")[0]
+    scl_meta = metadata.pop("scl")
 
     arrays, metadata = apply_s2_cloud_mask(
         arrays,
         metadata,
-        scl_arrays["scl"][0],
-        scl_metadata["scl"],
-        invalid_classes=[0, 1, 3, 8, 9, 10, 11]
+        scl,
+        scl_meta
     )
-    del scl_arrays, scl_metadata
+
+    del scl, scl_meta
     gc.collect()
+
     arrays_30m, metadata_30m = resample_s2_scene(
         arrays,
         metadata,
         target_res=30,
-        shift_x=0,
-        shift_y=0
+        shift_x=shift_x,
+        shift_y=shift_y,
+        convert_to_reflectance=False
     )
+
+    # Release native-resolution uint16 arrays before conversion.
     del arrays, metadata
     gc.collect()
+
+    arrays_30m, metadata_30m = convert_s2_dn_to_reflectance(
+        arrays_30m, metadata_30m
+    )
+
     cube = np.stack(
-        [arrays_30m[b] for b in band_order],
+        [arrays_30m[b] for b in BAND_ORDER],
         axis=0
     )
+
     del arrays_30m
     gc.collect()
+
+    if ndvi_threshold is not None:
+        mask_ndvi(cube, ndvi_threshold)
+
     return cube
 
-def mask_nvdi(cube,ndvi_threshold):
-    ndvi = calculate_ndvi(cube[5], cube[4])
-    ndvi_mask = (ndvi > ndvi_threshold) | ~np.isfinite(ndvi)
-    cube[:, ndvi_mask] = np.nan 
+
+def mask_ndvi(cube, ndvi_threshold):
+
+    ndvi = calculate_ndvi(
+        cube[5],
+        cube[4]
+    )
+
+    ndvi_mask = (
+        (ndvi > ndvi_threshold)
+        | ~np.isfinite(ndvi)
+    )
+
+    cube[:, ndvi_mask] = np.nan
+
     return cube
+
+
+# Backwards-compatible spelling used by the original pipeline.
+mask_nvdi = mask_ndvi
