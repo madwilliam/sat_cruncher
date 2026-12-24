@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from affine import Affine
 
-import aws_util as aws
+import s2_util as aws
 
 
 def scene(item, bands):

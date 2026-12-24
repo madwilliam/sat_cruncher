@@ -1,1 +1,34 @@
 # sat_cruncher
+
+## Landsat 8 Collection 2 Level-2
+
+Configure AWS credentials for the [USGS Requester Pays bucket](https://www.usgs.gov/landsat-missions/landsat-commercial-cloud-data-access).
+Listing and downloading data can incur AWS charges.
+
+```python
+from aws_util import get_l8_tile_annual_average
+
+mean = get_l8_tile_annual_average(
+    tile=(1, 62),  # WRS-2 path and row, also accepted as "001062"
+    year=2020,
+    max_cloud_cover=20,
+)
+```
+
+The output is a float32 array shaped (bands, height, width). The default order
+is SR_B2, SR_B3, SR_B4, SR_B5, SR_B6. Pass an ordered subset of SR_B1 through
+SR_B7 with e.g. `bands=["SR_B7", "SR_B4"]`.
+
+Both Tier 1 and Tier 2 LC08 L2SP and L2SR scenes at or below the cloud
+percentage limit are eligible. The earliest eligible scene defines the 30 m
+grid and extent. Later scenes use nearest-neighbor alignment. Invalid pixels
+are excluded per band and pixels without observations are NaN.
+
+[USGS quality flags](https://www.usgs.gov/landsat-missions/landsat-collection-2-quality-assessment-bands)
+exclude fill, dilated cloud, cirrus, cloud, cloud shadow, snow, terrain occlusion
+and per-band saturation. There is no NDVI filter. The
+[surface reflectance conversion](https://www.usgs.gov/faqs/how-do-i-use-a-scale-factor-landsat-level-2-science-products)
+is DN × 0.0000275 − 0.2.
+
+For individual scenes, pass an item from
+`get_l8_scan_list_by_tile_year_and_cloud_cover` to `get_l8_cube_cloud_masked_30m`.
