@@ -8,13 +8,14 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from pandas import DataFrame
 
 from util import l8_util, s2_util
 
 
 class BatchTests(unittest.TestCase):
     def test_both_sensors_and_resume(self):
-        grid = (None, SimpleNamespace(tile=["28PDS", "28PDT"]),
+        grid = (DataFrame({"frame": [1, 2]}), SimpleNamespace(tile=["28PDS", "28PDT"]),
                 {"PATH": [1, 1], "ROW": [62, 62]})
         output = StringIO()
         with (
@@ -42,5 +43,6 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(s2_search.call_count, 3)
             l8_search.assert_called_once()
             self.assertEqual(l8_search.call_args.args[0], "001062")
+            self.assertIn("Skipping 2 Sentinel-1 frames", output.getvalue())
             for label in ("Tiles:", "Scans:", "S2 28PDT", "L8 001062", "2/2", "1/1"):
                 self.assertIn(label, output.getvalue())
