@@ -12,6 +12,7 @@ from rasterio.windows import Window
 import requests
 from shapely.geometry import mapping
 
+from .output_util import save_outputs
 from .progress_util import tile_progress, track_scans
 
 
@@ -99,7 +100,7 @@ def write_s1_scene_30m(assets, output):
         temporary.replace(output)
 
 
-def process_s1_tiles(grid, output_dir, year):
+def process_s1_tiles(grid, output_dir, year, *, save_geotiff=True, save_npy=False):
     """Save each unique scene once even when adjacent frames overlap."""
     if grid is None or grid.empty:
         return
@@ -114,11 +115,11 @@ def process_s1_tiles(grid, output_dir, year):
                     continue
                 seen.add(scene.id)
                 path = Path(output_dir) / "s1" / str(year) / f"{scene.id}.tif"
-                if path.exists():
-                    print(f"Skipping existing {path}")
-                    continue
-                tokens = {}
-                assets = {b: _signed_href(scene.assets[b].href, tokens) for b in S1_BANDS}
-                with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_MAX_RETRY=3):
-                    write_s1_scene_30m(assets, path)
-                print(f"Saved {path}")
+
+                def write(output):
+                    tokens = {}
+                    assets = {b: _signed_href(scene.assets[b].href, tokens) for b in S1_BANDS}
+                    with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_MAX_RETRY=3):
+                        write_s1_scene_30m(assets, output)
+
+                save_outputs(path, write, save_geotiff=save_geotiff, save_npy=save_npy)

@@ -58,11 +58,22 @@ scene's projected grid. NoData, masked and non-finite samples are
 excluded. Empty cells are NaN. Cloudy observations are retained and no
 NDVI filter is applied. Existing scene files are skipped on restart.
 
-## Tile output format
+## Tile output formats
 
-Sentinel-2 and Landsat 8 annual means are saved as compressed 30 m float32
-GeoTIFFs with the processing grid's CRS and transform, band codes in output
-order, and NaN for NoData. Both annual averaging functions accept an optional
-`output_path` for GeoTIFF export and still return the mean array. Sentinel-1
-continues to use one GeoTIFF per scene. Batch resume checks for completed
-`.tif` files. Existing `.npy` files are left untouched and do not skip processing.
+Use the same flags with `test.py` for all three sensors or with `single_tile.py`.
+
+| Command | Saved files |
+| --- | --- |
+| `python test.py` or `python test.py --geotiff` | GeoTIFF only (default) |
+| `python test.py --npy` | NumPy only |
+| `python test.py --geotiff --npy` | Both |
+
+The Python entry points accept `save_geotiff=True` and `save_npy=False`.
+Both formats store float32 data in band, row, column order with NaN for
+NoData. Only GeoTIFF stores the CRS, transform and band descriptions.
+Outputs are per scene for S1 and per annual tile for S2 and L8.
+
+Reruns preserve existing files. A missing NumPy file can be generated from
+an existing GeoTIFF. A missing GeoTIFF requires processing the source data
+again to recover georeferencing. NumPy-only runs use a temporary raster
+when no GeoTIFF is available.
