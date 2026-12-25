@@ -23,13 +23,13 @@ def _process_tile(path, compute, *args, scan_progress, save_geotiff, save_npy):
 
 def process_s2_tiles(grid, output_dir, year, max_cloud_cover, ndvi_threshold, mask_bigger,
                      *, save_geotiff=True, save_npy=False):
-    sign = "<" if mask_bigger else ">"
+    sign = "less_than" if mask_bigger else "more_than"
     jobs = [("S2", tile) for tile in dict.fromkeys(grid.tile)]
     with tile_progress(jobs) as batch:
         for _, tile, scans in batch:
             path = Path(output_dir) / (
                 f"s2{tile}_mean_cloudmax_{year}_{max_cloud_cover}"
-                f"_ndvi_{sign}{ndvi_threshold}.tif"
+                f"_ndvi_{sign}_{ndvi_threshold}.tif"
             )
             _process_tile(
                 path, get_tile_annual_average_by_year_nvdi_and_cloud_masked,
